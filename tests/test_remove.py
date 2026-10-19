@@ -185,7 +185,8 @@ def pool(monkeypatch, tmp_path):
     orig_record = history_store.record_removal
     monkeypatch.setattr(
         history_store, "record_removal",
-        lambda m, p, s, path=history_path, not_removed=None: orig_record(m, p, s, path, not_removed),
+        lambda m, p, s, path=history_path, not_removed=None, verified=True: orig_record(
+            m, p, s, path, not_removed, verified),
     )
     managers["history"] = history_path
     return managers

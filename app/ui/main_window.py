@@ -3377,7 +3377,7 @@ class MainWindow(QMainWindow):
             removal = rec.get("action", "upgrade") == "remove"  # entries before removals existed are upgrades
             action = "Removed" if removal else "Upgraded"
             if not rec.get("verified", True):
-                status = "❔ UNVERIFIED (pre-verification era)"
+                status = "❔ UNVERIFIED (not re-checked afterwards)"
             else:
                 status = "✅ SUCCESS" if rec.get("success") else "❌ FAILED"
                 if rec.get("not_upgraded"):
@@ -4367,7 +4367,7 @@ class MainWindow(QMainWindow):
             elif success:
                 outdated = {u.get("name") for u in self.updates_cache.get(name, [])}
                 still = sorted(outdated & set(packages))
-            record_upgrade(name, packages, success, not_upgraded=still)
+            record_upgrade(name, packages, success, not_upgraded=still, verified=name not in unverified)
             if not success and name in self.upgrade_unbuildable:
                 unbuildable.append(name)
             elif not success:

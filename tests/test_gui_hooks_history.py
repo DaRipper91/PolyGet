@@ -26,9 +26,9 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_store, "_settings_instance", store)
     monkeypatch.setattr(history_store, "_HISTORY_PATH", tmp_path / "history.jsonl")
     monkeypatch.setattr(history_store.record_removal, "__defaults__",
-                        (tmp_path / "history.jsonl", None))
+                        (tmp_path / "history.jsonl", None, True))
     monkeypatch.setattr(history_store.load_history, "__defaults__", (tmp_path / "history.jsonl", 200))
-    monkeypatch.setattr(history_store.record_upgrade, "__defaults__", (tmp_path / "history.jsonl", None))
+    monkeypatch.setattr(history_store.record_upgrade, "__defaults__", (tmp_path / "history.jsonl", None, True))
     return store
 
 

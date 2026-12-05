@@ -227,7 +227,7 @@ PACMAN = ["pkexec", "pacman", "-S", "--noconfirm", "pkg"]
 @pytest.fixture
 def privileged(monkeypatch):
     """Script the results of successive privileged runs and record what was executed."""
-    state = {"results": [], "calls": [], "forgot": 0, "saved": "secret123", "tty": False}
+    state = {"results": [], "calls": [], "forgot": 0, "forget_ok": True, "saved": "secret123", "tty": False}
 
     def fake_run(cmd, args, input_bytes=None):
         state["calls"].append((cmd, input_bytes))
@@ -235,7 +235,7 @@ def privileged(monkeypatch):
 
     def forget():
         state["forgot"] += 1
-        return True
+        return state["forget_ok"]
 
     monkeypatch.setattr(cli, "_run_capturing", fake_run)
     monkeypatch.setattr("app.core.sudo_secret.load", lambda: state["saved"])
@@ -268,10 +268,21 @@ def test_sudo_that_needs_no_password_never_receives_it(privileged):
     assert len(privileged["calls"]) == 2
 
 
-def test_saved_password_goes_to_sudo_dash_s_even_for_pacman_dash_s(privileged):
-    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (0, "")]
+VALIDATE = ["sudo", "-S", "-p", "", "-v"]
+RUN_UNATTENDED = ["sudo", "-n", *PACMAN[1:]]
+
+
+def test_saved_password_only_reaches_sudo_validate(privileged):
+    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (0, ""), (0, "")]
     assert run_privileged() == 0
-    assert privileged["calls"][2] == (["sudo", "-S", "-p", "", *PACMAN[1:]], b"secret123\n")
+    assert privileged["calls"][2:] == [(VALIDATE, b"secret123\n"), (RUN_UNATTENDED, None)]
+    assert [cmd for cmd, data in privileged["calls"] if data is not None] == [VALIDATE]
+
+
+def test_command_printing_the_password_words_is_not_run_again(privileged):
+    privileged["results"] = [NO_AGENT, (1, "child: a password is required\n")]
+    assert run_privileged() == 1
+    assert [c[1] for c in privileged["calls"]] == [None, None]
 
 
 def test_command_failure_under_sudo_is_not_retried_with_the_password(privileged):
@@ -280,11 +291,14 @@ def test_command_failure_under_sudo_is_not_retried_with_the_password(privileged)
     assert [c[1] for c in privileged["calls"]] == [None, None]
 
 
-def test_rejected_saved_password_is_forgotten(privileged):
+@pytest.mark.parametrize("removed,message", [(True, "removed it from"), (False, "could not be removed")])
+def test_rejected_saved_password_is_forgotten_and_reported_truthfully(privileged, capsys, removed, message):
+    privileged["forget_ok"] = removed
     privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (1, "sudo: 1 incorrect password attempt\n")]
     assert run_privileged() == 1
     assert privileged["forgot"] == 1
-    assert len(privileged["calls"]) == 3
+    assert len(privileged["calls"]) == 3  # the command is not run after a rejected password
+    assert message in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("tty,calls", [(False, 2), (True, 3)])

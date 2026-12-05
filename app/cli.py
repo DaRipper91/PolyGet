@@ -139,11 +139,21 @@ def _run_command(cmd: list[str], args: argparse.Namespace) -> int:
     return proc.returncode
 
 
+def _sudo_refused(stderr: str) -> bool:
+    """True when sudo itself rejected or lacked a password. Only sudo's own lines count, so a
+    command that merely prints similar words is not run a second time."""
+    from app.core.sudo_secret import looks_like_sudo_auth_failure
+
+    own = [line for line in stderr.splitlines() if line.startswith("sudo:")]
+    return looks_like_sudo_auth_failure("\n".join(own))
+
+
 def _run_pkexec(cmd: list[str], args: argparse.Namespace) -> int:
     """Run a pkexec command, falling back to sudo when polkit has no agent to ask.
 
-    The saved password is piped only after `sudo -n` reports that one is required: a sudo that
-    doesn't need it (NOPASSWD, cached credential) would pass it on to the command's stdin.
+    The saved password is only ever given to `sudo -v`, which runs no command; the command itself
+    then runs under `sudo -n`. Piping it to `sudo -S <command>` would hand it to the command's
+    stdin whenever sudo turned out not to need it.
     """
     from app.core import sudo_secret
 
@@ -153,19 +163,26 @@ def _run_pkexec(cmd: list[str], args: argparse.Namespace) -> int:
         return code
 
     _log("warning: no polkit authentication agent is available; falling back to sudo.")
-    code, stderr = _run_capturing(["sudo", "-n", *cmd[1:]], args)
-    if code == 0 or not sudo_secret.looks_like_sudo_auth_failure(stderr):
+    run_unattended = ["sudo", "-n", *cmd[1:]]
+    code, stderr = _run_capturing(run_unattended, args)
+    if code == 0 or not _sudo_refused(stderr):
         return code
 
     password = sudo_secret.load()
     if password is not None:
         code, stderr = _run_capturing(
-            ["sudo", "-S", "-p", "", *cmd[1:]], args, input_bytes=password.encode() + b"\n"
+            ["sudo", "-S", "-p", "", "-v"], args, input_bytes=password.encode() + b"\n"
         )
-        if code == 0 or not sudo_secret.looks_like_sudo_auth_failure(stderr):
+        if code == 0:
+            code, stderr = _run_capturing(run_unattended, args)
+            if code == 0 or not _sudo_refused(stderr):
+                return code
+        elif not _sudo_refused(stderr):
             return code
-        sudo_secret.forget()
-        _log("warning: sudo rejected the saved password; removed it from the keyring.")
+        elif sudo_secret.forget():
+            _log("warning: sudo rejected the saved password; removed it from the keyring.")
+        else:
+            _log("warning: sudo rejected the saved password, and it could not be removed from the keyring.")
 
     if sys.stdin.isatty():
         # sudo prompts on the terminal itself, without echo.

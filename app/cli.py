@@ -10,6 +10,7 @@ Exit codes: 0 success, 1 a manager or command failed, 2 usage error (unknown man
 
 import argparse
 import asyncio
+import codecs
 import json
 import shlex
 import subprocess
@@ -123,19 +124,81 @@ def _run_command(cmd: list[str], args: argparse.Namespace) -> int:
     """Execute a driver-built argument list (never through a shell) and return its exit code.
 
     In --json mode the child's stdout is redirected to stderr so it can't corrupt the JSON
-    document printed on stdout.
+    document printed on stdout. A `pkexec` command that fails only because no polkit agent is
+    available is retried through sudo.
     """
     _log(f"$ {' '.join(cmd)}")
     debug_log.emit(f"[CLI] executing: {' '.join(cmd)}")
-    if cmd and cmd[0] == "pkexec" and not sys.stdin.isatty():
-        _log("warning: pkexec needs a polkit agent or a TTY; without one this will fail. "
-             "Run the command from an interactive terminal instead.")
     try:
+        if cmd and cmd[0] == "pkexec":
+            return _run_pkexec(cmd, args)
         proc = subprocess.run(cmd, stdout=sys.stderr if args.json else None, check=False)
     except FileNotFoundError as e:
         _log(f"error: {describe_error(e)}")
         return 127
     return proc.returncode
+
+
+def _run_pkexec(cmd: list[str], args: argparse.Namespace) -> int:
+    """Run a pkexec command, falling back to sudo when polkit has no agent to ask.
+
+    The saved password is piped only after `sudo -n` reports that one is required: a sudo that
+    doesn't need it (NOPASSWD, cached credential) would pass it on to the command's stdin.
+    """
+    from app.core import sudo_secret
+
+    code, stderr = _run_capturing(cmd, args)
+    # 127 is pkexec's own "could not authorize"; the marker alone could come from the command.
+    if code != 127 or not sudo_secret.looks_like_pkexec_no_agent_failure(stderr):
+        return code
+
+    _log("warning: no polkit authentication agent is available; falling back to sudo.")
+    code, stderr = _run_capturing(["sudo", "-n", *cmd[1:]], args)
+    if code == 0 or not sudo_secret.looks_like_sudo_auth_failure(stderr):
+        return code
+
+    password = sudo_secret.load()
+    if password is not None:
+        code, stderr = _run_capturing(
+            ["sudo", "-S", "-p", "", *cmd[1:]], args, input_bytes=password.encode() + b"\n"
+        )
+        if code == 0 or not sudo_secret.looks_like_sudo_auth_failure(stderr):
+            return code
+        sudo_secret.forget()
+        _log("warning: sudo rejected the saved password; removed it from the keyring.")
+
+    if sys.stdin.isatty():
+        # sudo prompts on the terminal itself, without echo.
+        return _run_capturing(["sudo", *cmd[1:]], args)[0]
+    _log("error: sudo needs a password and there is no terminal to ask on.")
+    return code
+
+
+def _run_capturing(
+    cmd: list[str], args: argparse.Namespace, input_bytes: bytes | None = None
+) -> tuple[int, str]:
+    """Like a plain run, but also keep a copy of stderr while still streaming it live."""
+    debug_log.emit(f"[CLI] running: {' '.join(cmd)}")
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    captured: list[str] = []
+    with subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE if input_bytes is not None else None,
+        stdout=sys.stderr if args.json else None,
+        stderr=subprocess.PIPE,
+    ) as proc:
+        if input_bytes is not None:
+            try:
+                proc.stdin.write(input_bytes)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass  # exited without reading; the return code tells the story
+        while chunk := proc.stderr.read1(4096):
+            text = decoder.decode(chunk)
+            captured.append(text)
+            sys.stderr.write(text)
+            sys.stderr.flush()
+    return proc.returncode, "".join(captured)
 
 
 def _with_hooks(steps: list[dict[str, Any]], operation: str) -> list[dict[str, Any]]:

@@ -56,3 +56,38 @@ def forget() -> bool:
         return True
     except Exception:
         return False
+
+
+_PKEXEC_NO_AGENT_MARKERS = (
+    "authentication agent",
+    "no session for cookie",
+    "not authorized",
+    "cannot determine the session",
+)
+
+_SUDO_AUTH_FAILURE_MARKERS = (
+    "incorrect password",
+    "sorry, try again",
+    "no password was provided",
+    "a password is required",
+)
+
+
+def looks_like_sudo_auth_failure(stderr_text: str) -> bool:
+    """True when sudo rejected (or never got) the password, as opposed to the command failing."""
+    lowered = stderr_text.lower()
+    return any(marker in lowered for marker in _SUDO_AUTH_FAILURE_MARKERS)
+
+
+def looks_like_pkexec_no_agent_failure(stderr_text: str) -> bool:
+    """True when pkexec failed specifically because no polkit authentication agent is bound.
+
+    Checks each stderr line individually so a marker that merely appears inside a
+    longer, unrelated error message does not trigger a false-positive sudo retry.
+    """
+    for line in stderr_text.splitlines():
+        lowered = line.lower()
+        if any(marker in lowered for marker in _PKEXEC_NO_AGENT_MARKERS):
+            return True
+    return False
+

@@ -136,44 +136,12 @@ class PasswordModal(ModalScreen[tuple[str, bool] | None]):
         self.dismiss(None)
 
 
-_PKEXEC_NO_AGENT_MARKERS = (
-    "authentication agent",
-    "no session for cookie",
-    "not authorized",
-    "cannot determine the session",
+from app.core.sudo_secret import (
+    _PKEXEC_NO_AGENT_MARKERS,
+    _SUDO_AUTH_FAILURE_MARKERS,
+    looks_like_pkexec_no_agent_failure as _looks_like_pkexec_no_agent_failure,
+    looks_like_sudo_auth_failure as _looks_like_sudo_auth_failure,
 )
-
-_SUDO_AUTH_FAILURE_MARKERS = (
-    "incorrect password",
-    "sorry, try again",
-    "no password was provided",
-    "a password is required",
-)
-
-
-def _looks_like_sudo_auth_failure(stderr_text: str) -> bool:
-    """sudo rejected (or never got) the password, as opposed to the command failing."""
-    lowered = stderr_text.lower()
-    return any(marker in lowered for marker in _SUDO_AUTH_FAILURE_MARKERS)
-
-
-def _looks_like_pkexec_no_agent_failure(stderr_text: str) -> bool:
-    """Heuristic: pkexec failed because no polkit authentication agent is bound to
-    this session (e.g. a bare terminal/SSH session with no desktop running), rather
-    than because the privileged command itself failed for an unrelated reason. This
-    is reasoned from documented polkit behavior, not verified against every polkit
-    version — it deliberately requires a stderr marker rather than treating any
-    nonzero pkexec exit as "needs a password," so real command failures (e.g. an
-    unreachable mirror, a genuinely missing package) aren't masked as an auth issue.
-
-    Checks each stderr line individually so a marker that merely appears inside a
-    longer, unrelated error message does not trigger a false-positive sudo retry.
-    """
-    for line in stderr_text.splitlines():
-        lowered = line.lower()
-        if any(marker in lowered for marker in _PKEXEC_NO_AGENT_MARKERS):
-            return True
-    return False
 
 
 class VersionCheckModal(ModalScreen[None]):

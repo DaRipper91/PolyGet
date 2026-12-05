@@ -22,7 +22,11 @@ from app.core.manager import DriverError, PackageManager, describe_error, discov
 from app.core.coordinator import SubprocessCoordinator
 from app.core.blueprint import BlueprintManager
 from app.core.version_scan import cross_manager_newest
-from app.core.sudo_secret import load as load_sudo_password
+from app.core.sudo_secret import (
+    _PKEXEC_NO_AGENT_MARKERS,
+    load as load_sudo_password,
+    looks_like_pkexec_no_agent_failure,
+)
 from app.core.debug_log import debug_log
 from app.ui.updates_view import ManagerGroupHeader, SelectionBar, bump_kind
 from app.ui.notifier import CRITICAL, LOW, Notifier
@@ -201,30 +205,12 @@ class ExecutionWorker(QThread):
     log_signal = Signal(str)
     finished_signal = Signal(bool)
 
-    _PKEXEC_NO_AGENT_MARKERS = (
-        "authentication agent",
-        "no session for cookie",
-        "not authorized",
-        "cannot determine the session",
-    )
+    _PKEXEC_NO_AGENT_MARKERS = _PKEXEC_NO_AGENT_MARKERS
+    _looks_like_pkexec_no_agent_failure = staticmethod(looks_like_pkexec_no_agent_failure)
 
     def __init__(self, cmd: list[str], parent: Any = None):
         super().__init__(parent)
         self.cmd = cmd
-
-    @staticmethod
-    def _looks_like_pkexec_no_agent_failure(stderr_text: str) -> bool:
-        """True when pkexec failed specifically because no polkit agent is bound.
-
-        Checks each stderr line individually (rather than the whole blob) so a
-        marker that merely appears inside a longer, unrelated error message
-        does not trigger a false-positive sudo retry.
-        """
-        for line in stderr_text.splitlines():
-            lowered = line.lower()
-            if any(marker in lowered for marker in ExecutionWorker._PKEXEC_NO_AGENT_MARKERS):
-                return True
-        return False
 
     def run(self):
         loop = asyncio.new_event_loop()

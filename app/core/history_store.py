@@ -8,9 +8,16 @@ from typing import Any
 
 _HISTORY_PATH = Path.home() / ".local" / "share" / "polyget" / "history.jsonl"
 
-# Serialize writes to history.jsonl so concurrent GUI + CLI (or two GUI
-# instances) can't interleave partial writes or corrupt JSONL lines.
+# In-process guard only. Cross-process safety comes from opening in append mode and emitting each
+# record in a single write(), which POSIX appends atomically; a threading.Lock cannot span processes.
 _save_lock = threading.Lock()
+
+
+def _append(path: Path, entry: dict[str, Any]) -> None:
+    line = json.dumps(entry) + "\n"
+    with _save_lock:
+        with path.open("a", encoding="utf-8") as f:
+            f.write(line)
 
 
 def record_upgrade(
@@ -19,22 +26,23 @@ def record_upgrade(
     success: bool,
     path: Path = _HISTORY_PATH,
     not_upgraded: list[str] | None = None,
+    verified: bool = True,
 ) -> None:
     """Log one upgrade run. `not_upgraded` lists packages still outdated after a run that
-    exited 0; any such package makes the run a failure, since the tool claimed success."""
+    exited 0; any such package makes the run a failure, since the tool claimed success.
+    `verified` is False when the post-upgrade re-check could not run, so a success bit that
+    rests only on the exit code is not presented as confirmed."""
     path.parent.mkdir(parents=True, exist_ok=True)
     entry = {
         "timestamp": time.time(),
         "manager": manager_name,
         "packages": packages,
         "success": success and not not_upgraded,
-        "verified": True,  # True when the success bit reflects a post-upgrade re-check
+        "verified": verified,  # True when the success bit reflects a post-upgrade re-check
     }
     if not_upgraded:
         entry["not_upgraded"] = not_upgraded
-    with path.open("a", encoding="utf-8") as f:
-        with _save_lock:
-            f.write(json.dumps(entry) + "\n")
+    _append(path, entry)
 
 
 def record_removal(
@@ -43,6 +51,7 @@ def record_removal(
     success: bool,
     path: Path = _HISTORY_PATH,
     not_removed: list[str] | None = None,
+    verified: bool = True,
 ) -> None:
     """Log one removal run. `not_removed` lists packages still installed after a run that exited 0."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -52,12 +61,11 @@ def record_removal(
         "manager": manager_name,
         "packages": packages,
         "success": success and not not_removed,
-        "verified": True,
+        "verified": verified,
     }
     if not_removed:
         entry["not_removed"] = not_removed
-    with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\n")
+    _append(path, entry)
 
 
 def load_history(path: Path = _HISTORY_PATH, limit: int = 200) -> list[dict[str, Any]]:

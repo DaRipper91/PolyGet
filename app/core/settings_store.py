@@ -2,13 +2,17 @@
 
 import json
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from app.core.atomic_io import atomic_write_text, file_lock, quarantine_corrupt
+
 _SETTINGS_PATH = Path.home() / ".config" / "polyget" / "settings.json"
 
-# Serialize writes to settings.json so concurrent GUI + CLI (or two GUI
-# instances) can't interleave partial writes or lose updates.
+# In-process guard on top of the cross-process file lock in atomic_io, so concurrent GUI + CLI
+# (or two GUI instances) can't interleave writes or lose updates.
 _save_lock = threading.Lock()
 
 
@@ -21,16 +25,28 @@ class SettingsStore:
         self._path = path
         self._data = self._load()
 
-    def _load(self) -> dict[str, Any]:
-        if not self._path.exists():
+    def _load(self, strict: bool = False) -> dict[str, Any]:
+        """Read the file. A missing file means defaults; a corrupt one is quarantined, never
+        silently replaced in place. ``strict`` lets I/O errors propagate so a mutation can't
+        overwrite a file it couldn't read."""
+        try:
+            text = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return self._defaults()
+        except OSError:
+            if strict:
+                raise
             return self._defaults()
         try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
+            data = json.loads(text)
+            if not isinstance(data, dict):
+                raise TypeError(f"expected a JSON object, got {type(data).__name__}")
             # Migration if needed
             if data.get("schema_version", 0) < self.SCHEMA_VERSION:
                 data = self._migrate(data)
             return data
-        except Exception:
+        except (ValueError, TypeError) as e:
+            quarantine_corrupt(self._path, e)
             return self._defaults()
 
     def _defaults(self) -> dict[str, Any]:
@@ -112,10 +128,24 @@ class SettingsStore:
         data["schema_version"] = self.SCHEMA_VERSION
         return data
 
+    def _write(self) -> None:
+        atomic_write_text(self._path, json.dumps(self._data, indent=2))
+
     def _save(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        with _save_lock:
-            self._path.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+        with file_lock(self._path), _save_lock:
+            self._write()
+
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        """Reload from disk under the lock, let the caller mutate ``self._data``, then write
+        back only if something changed. This keeps a stale instance from reverting another
+        process's edit."""
+        with file_lock(self._path), _save_lock:
+            self._data = self._load(strict=True)
+            before = json.dumps(self._data, sort_keys=True)
+            yield
+            if json.dumps(self._data, sort_keys=True) != before or not self._path.exists():
+                self._write()
 
     # --- Accessors ---
 
@@ -130,8 +160,7 @@ class SettingsStore:
                 return default
         return cur
 
-    def set(self, key: str, value: Any) -> None:
-        """Set a nested key using dot notation."""
+    def _set_in_data(self, key: str, value: Any) -> None:
         parts = key.split(".")
         cur = self._data
         for part in parts[:-1]:
@@ -139,7 +168,11 @@ class SettingsStore:
                 cur[part] = {}
             cur = cur[part]
         cur[parts[-1]] = value
-        self._save()
+
+    def set(self, key: str, value: Any) -> None:
+        """Set a nested key using dot notation."""
+        with self._transaction():
+            self._set_in_data(key, value)
 
     # --- Alias map helpers ---
 
@@ -149,23 +182,23 @@ class SettingsStore:
 
     def set_alias(self, normalized_name: str, manager: str, actual_name: str) -> None:
         """Add an alias mapping for a package name on a specific manager."""
-        alias_map = self._data.setdefault("alias_map", {})
-        if normalized_name not in alias_map:
-            alias_map[normalized_name] = {}
-        alias_map[normalized_name][manager] = actual_name
-        self._save()
+        with self._transaction():
+            alias_map = self._data.setdefault("alias_map", {})
+            if normalized_name not in alias_map:
+                alias_map[normalized_name] = {}
+            alias_map[normalized_name][manager] = actual_name
 
     def remove_alias(self, normalized_name: str, manager: str | None = None) -> None:
         """Remove an alias. If manager is None, remove the entire normalized_name entry."""
-        alias_map = self._data.get("alias_map", {})
-        if normalized_name in alias_map:
-            if manager is None:
-                del alias_map[normalized_name]
-            elif manager in alias_map[normalized_name]:
-                del alias_map[normalized_name][manager]
-                if not alias_map[normalized_name]:
+        with self._transaction():
+            alias_map = self._data.get("alias_map", {})
+            if normalized_name in alias_map:
+                if manager is None:
                     del alias_map[normalized_name]
-            self._save()
+                elif manager in alias_map[normalized_name]:
+                    del alias_map[normalized_name][manager]
+                    if not alias_map[normalized_name]:
+                        del alias_map[normalized_name]
 
     def resolve_name(self, manager: str, actual_name: str) -> str:
         """Resolve an actual package name to its normalized form (for matching).
@@ -195,10 +228,11 @@ class SettingsStore:
         return list(self._data.get("disabled_managers", []))
 
     def set_manager_enabled(self, manager: str, enabled: bool) -> None:
-        disabled = [m for m in self.disabled_managers() if m != manager]
-        if not enabled:
-            disabled.append(manager)
-        self.set("disabled_managers", sorted(disabled))
+        with self._transaction():
+            disabled = [m for m in self.disabled_managers() if m != manager]
+            if not enabled:
+                disabled.append(manager)
+            self._set_in_data("disabled_managers", sorted(disabled))
 
     def skipped_version(self, manager: str, package: str) -> str | None:
         return self._data.get("skipped_versions", {}).get(manager, {}).get(package)
@@ -209,15 +243,14 @@ class SettingsStore:
         return skipped is not None and skipped == update.get("new")
 
     def skip_version(self, manager: str, package: str, version: str) -> None:
-        self._data.setdefault("skipped_versions", {}).setdefault(manager, {})[package] = version
-        self._save()
+        with self._transaction():
+            self._data.setdefault("skipped_versions", {}).setdefault(manager, {})[package] = version
 
     def unskip_version(self, manager: str, package: str) -> None:
-        per_manager = self._data.get("skipped_versions", {}).get(manager, {})
-        if per_manager.pop(package, None) is not None:
-            if not per_manager:
+        with self._transaction():
+            per_manager = self._data.get("skipped_versions", {}).get(manager, {})
+            if per_manager.pop(package, None) is not None and not per_manager:
                 del self._data["skipped_versions"][manager]
-            self._save()
 
     def all_skipped(self) -> list[tuple[str, str, str]]:
         return sorted(
@@ -239,19 +272,21 @@ class SettingsStore:
 
     def add_project_dir(self, path: str) -> bool:
         """Track a project directory. Returns False if it was already tracked."""
-        dirs = self.get_project_dirs()
-        if path in dirs:
-            return False
-        self.set("projects.dirs", dirs + [path])
-        return True
+        with self._transaction():
+            dirs = self.get_project_dirs()
+            if path in dirs:
+                return False
+            self._set_in_data("projects.dirs", dirs + [path])
+            return True
 
     def remove_project_dir(self, path: str) -> bool:
         """Stop tracking a project directory. Returns False if it was not tracked."""
-        dirs = self.get_project_dirs()
-        if path not in dirs:
-            return False
-        self.set("projects.dirs", [d for d in dirs if d != path])
-        return True
+        with self._transaction():
+            dirs = self.get_project_dirs()
+            if path not in dirs:
+                return False
+            self._set_in_data("projects.dirs", [d for d in dirs if d != path])
+            return True
 
     # --- UI settings ---
 

@@ -19,7 +19,11 @@ logger = logging.getLogger(__name__)
 
 
 def atomic_write_text(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` via a temp file in the same directory and ``os.replace``."""
+    """Write ``text`` to ``path`` via a temp file in the same directory and ``os.replace``.
+
+    A symlinked ``path`` is resolved first: replacing the link itself would turn it into a regular
+    file and leave its target (a dotfiles checkout, say) stale."""
+    path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     tmp = Path(tmp_name)
@@ -50,7 +54,10 @@ def file_lock(path: Path) -> Iterator[None]:
 
 
 def quarantine_corrupt(path: Path, reason: object) -> Path | None:
-    """Move an unparseable file aside so the next save cannot destroy the only copy of it."""
+    """Move an unparseable file aside so the next save cannot destroy the only copy of it.
+
+    For a symlink the target is moved, so the link stays and the next save recreates the target."""
+    path = Path(os.path.realpath(path))
     target = path.with_name(f"{path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
     n = 0
     while target.exists():

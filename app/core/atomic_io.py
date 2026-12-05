@@ -42,7 +42,10 @@ def atomic_write_text(path: Path, text: str) -> None:
 
 @contextmanager
 def file_lock(path: Path) -> Iterator[None]:
-    """Hold an exclusive cross-process (and cross-thread) lock for ``path``'s read-modify-write."""
+    """Hold an exclusive cross-process (and cross-thread) lock for ``path``'s read-modify-write.
+
+    The lock belongs to the resolved file, so a symlink and its target share it. Not reentrant."""
+    path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(path.name + ".lock")
     with open(lock_path, "a") as lock_file:

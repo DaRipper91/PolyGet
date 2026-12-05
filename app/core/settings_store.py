@@ -25,12 +25,13 @@ class SettingsStore:
         self._path = path
         self._data = self._load()
 
-    def _load(self, strict: bool = False) -> dict[str, Any]:
+    def _load(self, strict: bool = False, locked: bool = False) -> dict[str, Any]:
         """Read the file. A missing file means defaults; a corrupt one is quarantined, never
         silently replaced in place. ``strict`` lets I/O errors propagate so a mutation can't
-        overwrite a file it couldn't read."""
+        overwrite a file it couldn't read. ``locked`` says the caller holds the file lock; without
+        it a corrupt file is re-read under the lock before anything is moved aside."""
         try:
-            text = self._path.read_text(encoding="utf-8")
+            raw = self._path.read_bytes()
         except FileNotFoundError:
             return self._defaults()
         except OSError:
@@ -38,7 +39,7 @@ class SettingsStore:
                 raise
             return self._defaults()
         try:
-            data = json.loads(text)
+            data = json.loads(raw.decode("utf-8"))
             if not isinstance(data, dict):
                 raise TypeError(f"expected a JSON object, got {type(data).__name__}")
             # Migration if needed
@@ -46,7 +47,15 @@ class SettingsStore:
                 data = self._migrate(data)
             return data
         except (ValueError, TypeError) as e:
-            quarantine_corrupt(self._path, e)
+            if locked:
+                quarantine_corrupt(self._path, e)
+                return self._defaults()
+        try:
+            with file_lock(self._path):
+                return self._load(strict, locked=True)
+        except OSError:
+            if strict:
+                raise
             return self._defaults()
 
     def _defaults(self) -> dict[str, Any]:
@@ -141,7 +150,7 @@ class SettingsStore:
         back only if something changed. This keeps a stale instance from reverting another
         process's edit."""
         with file_lock(self._path), _save_lock:
-            self._data = self._load(strict=True)
+            self._data = self._load(strict=True, locked=True)
             before = json.dumps(self._data, sort_keys=True)
             yield
             if json.dumps(self._data, sort_keys=True) != before or not self._path.exists():

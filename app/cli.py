@@ -15,6 +15,7 @@ import json
 import shlex
 import subprocess
 import sys
+import threading
 from typing import Any
 
 from app.core.manager import DriverError, PackageManager, describe_error, discover_managers, get_all_managers
@@ -25,6 +26,8 @@ from app._version import __version__ as VERSION
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
+
+_KEYRING_TIMEOUT = 30  # seconds to wait for a locked keyring to be unlocked
 
 COMMANDS = (
     "managers", "outdated", "installed", "search", "audit", "repos", "repo-deck",
@@ -139,11 +142,37 @@ def _run_command(cmd: list[str], args: argparse.Namespace) -> int:
     return proc.returncode
 
 
+def _sudo_refused(stderr: str) -> bool:
+    """True when `sudo -v` output says the password was rejected or missing. Only meaningful for
+    runs with no command, where every line is sudo's or PAM's."""
+    from app.core.sudo_secret import looks_like_sudo_auth_failure
+
+    own = [line for line in stderr.splitlines() if line.startswith("sudo:")]
+    return looks_like_sudo_auth_failure("\n".join(own))
+
+
+def _load_saved_password() -> str | None:
+    """Read the saved sudo password without waiting forever: a locked keyring asks to be unlocked
+    on the desktop, which nobody may be there to answer."""
+    from app.core import sudo_secret
+
+    found: list[str | None] = []
+    # Daemon, so a read that never returns cannot keep the process alive.
+    reader = threading.Thread(target=lambda: found.append(sudo_secret.load()), daemon=True)
+    reader.start()
+    reader.join(_KEYRING_TIMEOUT)
+    if reader.is_alive():
+        _log("warning: the keyring did not answer (is it locked?); continuing without the saved password.")
+    return found[0] if found else None
+
+
 def _run_pkexec(cmd: list[str], args: argparse.Namespace) -> int:
     """Run a pkexec command, falling back to sudo when polkit has no agent to ask.
 
-    The saved password is piped only after `sudo -n` reports that one is required: a sudo that
-    doesn't need it (NOPASSWD, cached credential) would pass it on to the command's stdin.
+    Under sudo the command is run exactly once and its result is final: its stderr can contain
+    anything, sudo's own messages included, so it never decides a retry. Any authentication
+    happens beforehand with `sudo -v`, which runs no command and is the only thing ever given the
+    saved password.
     """
     from app.core import sudo_secret
 
@@ -153,25 +182,22 @@ def _run_pkexec(cmd: list[str], args: argparse.Namespace) -> int:
         return code
 
     _log("warning: no polkit authentication agent is available; falling back to sudo.")
-    code, stderr = _run_capturing(["sudo", "-n", *cmd[1:]], args)
-    if code == 0 or not sudo_secret.looks_like_sudo_auth_failure(stderr):
-        return code
-
-    password = sudo_secret.load()
+    # The keyring is only read when sudo says it needs authentication: reading it can prompt.
+    needs_auth = _run_capturing(["sudo", "-n", "-v"], args)[0] != 0
+    password = _load_saved_password() if needs_auth else None
     if password is not None:
         code, stderr = _run_capturing(
-            ["sudo", "-S", "-p", "", *cmd[1:]], args, input_bytes=password.encode() + b"\n"
+            ["sudo", "-S", "-p", "", "-v"], args, input_bytes=password.encode() + b"\n"
         )
-        if code == 0 or not sudo_secret.looks_like_sudo_auth_failure(stderr):
-            return code
-        sudo_secret.forget()
-        _log("warning: sudo rejected the saved password; removed it from the keyring.")
+        if code != 0 and _sudo_refused(stderr):
+            if sudo_secret.forget():
+                _log("warning: sudo rejected the saved password; removed it from the keyring.")
+            else:
+                _log("warning: sudo rejected the saved password, and it could not be removed from the keyring.")
 
-    if sys.stdin.isatty():
-        # sudo prompts on the terminal itself, without echo.
-        return _run_capturing(["sudo", *cmd[1:]], args)[0]
-    _log("error: sudo needs a password and there is no terminal to ask on.")
-    return code
+    # On a terminal sudo can still prompt for itself, without echo; otherwise it must not wait.
+    sudo = ["sudo"] if sys.stdin.isatty() else ["sudo", "-n"]
+    return _run_capturing([*sudo, *cmd[1:]], args)[0]
 
 
 def _run_capturing(

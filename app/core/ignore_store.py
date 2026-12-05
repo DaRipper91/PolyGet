@@ -20,11 +20,13 @@ class IgnoreStore:
         self._path = path
         self._entries: set[tuple[str, str]] = self._load()
 
-    def _load(self, strict: bool = False) -> set[tuple[str, str]]:
+    def _load(self, strict: bool = False, locked: bool = False) -> set[tuple[str, str]]:
         """Read the file. A missing file is empty; a corrupt one is quarantined, never read as empty
-        in place. ``strict`` lets I/O errors propagate so a mutation can't overwrite what it couldn't read."""
+        in place. ``strict`` lets I/O errors propagate so a mutation can't overwrite what it couldn't read.
+        ``locked`` says the caller holds the file lock; without it a corrupt file is re-read under the
+        lock first, so a good file another process has just written is never moved aside."""
         try:
-            text = self._path.read_text(encoding="utf-8")
+            raw = self._path.read_bytes()
         except FileNotFoundError:
             return set()
         except OSError:
@@ -32,9 +34,17 @@ class IgnoreStore:
                 raise
             return set()
         try:
-            return {(item["manager"], item["package"]) for item in json.loads(text)}
+            return {(item["manager"], item["package"]) for item in json.loads(raw.decode("utf-8"))}
         except (ValueError, KeyError, TypeError) as e:
-            quarantine_corrupt(self._path, e)
+            if locked:
+                quarantine_corrupt(self._path, e)
+                return set()
+        try:
+            with file_lock(self._path):
+                return self._load(strict, locked=True)
+        except OSError:
+            if strict:
+                raise
             return set()
 
     def _write(self) -> None:
@@ -48,7 +58,7 @@ class IgnoreStore:
     def _mutate(self, change) -> None:
         """Re-read the file under the lock, apply ``change`` to the fresh set, and write it back."""
         with file_lock(self._path), _save_lock:
-            self._entries = self._load(strict=True)
+            self._entries = self._load(strict=True, locked=True)
             change(self._entries)
             self._write()
 

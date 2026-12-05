@@ -71,7 +71,7 @@ def record_removal(
 def load_history(path: Path = _HISTORY_PATH, limit: int = 200) -> list[dict[str, Any]]:
     if not path.exists():
         return []
-    lines = path.read_text(encoding="utf-8").splitlines()[-limit:]
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-limit:]
     records = []
     for line in lines:
         try:

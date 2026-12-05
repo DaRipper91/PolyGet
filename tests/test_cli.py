@@ -1,6 +1,7 @@
 import argparse
 import json
 import sys
+import threading
 
 import pytest
 
@@ -227,7 +228,7 @@ PACMAN = ["pkexec", "pacman", "-S", "--noconfirm", "pkg"]
 @pytest.fixture
 def privileged(monkeypatch):
     """Script the results of successive privileged runs and record what was executed."""
-    state = {"results": [], "calls": [], "forgot": 0, "saved": "secret123", "tty": False}
+    state = {"results": [], "calls": [], "forgot": 0, "forget_ok": True, "saved": "secret123", "tty": False}
 
     def fake_run(cmd, args, input_bytes=None):
         state["calls"].append((cmd, input_bytes))
@@ -235,7 +236,7 @@ def privileged(monkeypatch):
 
     def forget():
         state["forgot"] += 1
-        return True
+        return state["forget_ok"]
 
     monkeypatch.setattr(cli, "_run_capturing", fake_run)
     monkeypatch.setattr("app.core.sudo_secret.load", lambda: state["saved"])
@@ -261,40 +262,80 @@ def test_pkexec_result_is_final_unless_there_is_no_agent(privileged, result):
     assert privileged["calls"] == [(PACMAN, None)]
 
 
-def test_sudo_that_needs_no_password_never_receives_it(privileged):
-    privileged["results"] = [NO_AGENT, (0, "")]
+PREFLIGHT = ["sudo", "-n", "-v"]
+VALIDATE = ["sudo", "-S", "-p", "", "-v"]
+UNATTENDED = ["sudo", "-n", *PACMAN[1:]]
+INTERACTIVE = ["sudo", *PACMAN[1:]]
+REJECTED = (1, "sudo: 1 incorrect password attempt\n")
+
+
+def commands(state):
+    return [cmd for cmd, _ in state["calls"]]
+
+
+def test_cached_or_nopasswd_sudo_never_reads_the_keyring(privileged, monkeypatch):
+    monkeypatch.setattr("app.core.sudo_secret.load", lambda: pytest.fail("keyring was read"))
+    privileged["results"] = [NO_AGENT, (0, ""), (0, "")]
     assert run_privileged() == 0
-    assert privileged["calls"][1] == (["sudo", "-n", *PACMAN[1:]], None)
-    assert len(privileged["calls"]) == 2
+    assert commands(privileged) == [PACMAN, PREFLIGHT, UNATTENDED]
+    assert all(data is None for _, data in privileged["calls"])
 
 
-def test_saved_password_goes_to_sudo_dash_s_even_for_pacman_dash_s(privileged):
-    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (0, "")]
+def test_saved_password_only_reaches_sudo_validate(privileged):
+    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (0, ""), (0, "")]
     assert run_privileged() == 0
-    assert privileged["calls"][2] == (["sudo", "-S", "-p", "", *PACMAN[1:]], b"secret123\n")
+    assert commands(privileged) == [PACMAN, PREFLIGHT, VALIDATE, UNATTENDED]
+    assert [data for _, data in privileged["calls"]] == [None, None, b"secret123\n", None]
 
 
-def test_command_failure_under_sudo_is_not_retried_with_the_password(privileged):
-    privileged["results"] = [NO_AGENT, (1, "error: target not found: pkg\n")]
+@pytest.mark.parametrize("tty,final", [(False, UNATTENDED), (True, INTERACTIVE)])
+@pytest.mark.parametrize("output", [
+    "sudo: a password is required\n",  # e.g. a package script calling sudo itself
+    "error: target not found: pkg\n",
+])
+def test_command_runs_once_whatever_it_prints(privileged, tty, final, output):
+    privileged["tty"] = tty
+    privileged["results"] = [NO_AGENT, (0, ""), (1, output)]
     assert run_privileged() == 1
-    assert [c[1] for c in privileged["calls"]] == [None, None]
+    assert commands(privileged) == [PACMAN, PREFLIGHT, final]
 
 
-def test_rejected_saved_password_is_forgotten(privileged):
-    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (1, "sudo: 1 incorrect password attempt\n")]
+@pytest.mark.parametrize("removed,message", [(True, "removed it from"), (False, "could not be removed")])
+def test_rejected_saved_password_is_forgotten_and_reported_truthfully(privileged, capsys, removed, message):
+    privileged["forget_ok"] = removed
+    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, REJECTED, NEEDS_PASSWORD]
     assert run_privileged() == 1
     assert privileged["forgot"] == 1
-    assert len(privileged["calls"]) == 3
+    assert commands(privileged) == [PACMAN, PREFLIGHT, VALIDATE, UNATTENDED]
+    assert message in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("tty,calls", [(False, 2), (True, 3)])
-def test_without_saved_password_sudo_prompts_only_on_a_terminal(privileged, tty, calls):
+def test_validation_failing_for_another_reason_keeps_the_password(privileged):
+    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (1, "sudo: unable to open audit system\n"), (1, "")]
+    assert run_privileged() == 1
+    assert privileged["forgot"] == 0
+
+
+@pytest.mark.parametrize("tty,final", [(False, UNATTENDED), (True, INTERACTIVE)])
+def test_without_saved_password_the_command_runs_once(privileged, tty, final):
     privileged.update(saved=None, tty=tty)
     privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (0, "")]
-    assert run_privileged() == (0 if tty else 1)
-    assert len(privileged["calls"]) == calls
-    if tty:
-        assert privileged["calls"][2] == (["sudo", *PACMAN[1:]], None)
+    assert run_privileged() == 0
+    assert commands(privileged) == [PACMAN, PREFLIGHT, final]
+
+
+def test_unanswered_keyring_prompt_does_not_hang_the_run(privileged, monkeypatch, capsys):
+    release = threading.Event()
+    monkeypatch.setattr(cli, "_KEYRING_TIMEOUT", 0.05)
+    monkeypatch.setattr("app.core.sudo_secret.load", lambda: release.wait(10) and "secret123")
+    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (1, "sudo: a password is required\n")]
+    try:
+        assert run_privileged() == 1
+    finally:
+        release.set()
+    assert commands(privileged) == [PACMAN, PREFLIGHT, UNATTENDED]
+    assert all(data is None for _, data in privileged["calls"])
+    assert "keyring did not answer" in capsys.readouterr().err
 
 
 def test_run_capturing_pipes_input_and_keeps_stderr(capsys):

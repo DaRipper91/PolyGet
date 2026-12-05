@@ -152,3 +152,16 @@ def test_settings_can_add_and_remove_hooks(window, settings):
     cmd.setText("pkexec snapper create -d 'before polyget'")
     next(b for b in window.findChildren(QPushButton) if b.text() == "Add hook").click()
     assert hooks.load_hooks()[0]["command"] == ["pkexec", "snapper", "create", "-d", "before polyget"]
+
+
+def test_removal_that_cannot_be_rechecked_is_logged_as_unverified(window, settings, workers):
+    drv = _mgr("NPM", [])
+    with patch.object(QThread, "start"):
+        window._verify_removal(drv, "typescript", True, [])
+    verify = window.active_workers[-1]
+    with patch("app.ui.main_window.QMessageBox.warning"), \
+            patch("app.ui.main_window.QMessageBox.information"), \
+            patch.object(MainWindow, "scan_all"):
+        verify.result_signal.emit([], "npm query broke")
+    [entry] = history_store.load_history()
+    assert entry["verified"] is False

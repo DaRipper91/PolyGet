@@ -4674,7 +4674,8 @@ class MainWindow(QMainWindow):
             if error:
                 self.log(f"⚠ Couldn't re-check {driver.name} after removing {package}: {error}")
             from app.core.history_store import record_removal
-            record_removal(driver.name, [package], success, not_removed=not_removed or None)
+            record_removal(driver.name, [package], success, not_removed=not_removed or None,
+                           verified=not error)
             self._run_hooks(post_hooks, lambda failed: self.handle_remove_finished(
                 success, driver.name, package, not_removed=not_removed, hook_failures=failed,
                 verified=not error), stop_on_failure=False)

@@ -31,7 +31,7 @@ def test_looks_like_pkexec_no_agent_failure_detects_known_markers():
     not just any nonzero pkexec exit (audit finding B4)."""
     assert _looks_like_pkexec_no_agent_failure("Error: No session for cookie") is True
     assert _looks_like_pkexec_no_agent_failure("polkitd: authentication agent not found") is True
-    assert _looks_like_pkexec_no_agent_failure("Not Authorized to perform this action") is True
+    assert _looks_like_pkexec_no_agent_failure("Not Authorized to perform this action") is False
     assert _looks_like_pkexec_no_agent_failure("E: Unable to locate package foo") is False
     assert _looks_like_pkexec_no_agent_failure("") is False
 

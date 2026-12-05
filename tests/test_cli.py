@@ -1,3 +1,4 @@
+import argparse
 import json
 import sys
 
@@ -213,6 +214,96 @@ def test_pacman_upgrade_plan_is_a_full_upgrade_not_a_partial_sync(managers, caps
     command = data["steps"][0]["command"]
     assert "-Syu" in command and "-Sy" not in command
     assert "linux" not in command
+
+
+NO_AGENT = (127, "Error creating textual authentication agent: Error opening current controlling "
+                 "terminal for the process (`/dev/tty'): No such device or address\n")
+CANCELLED = (127, "Error executing command as another user: Not authorized\n\n"
+                  "This incident has been reported.\n")
+NEEDS_PASSWORD = (1, "sudo: a password is required\n")
+PACMAN = ["pkexec", "pacman", "-S", "--noconfirm", "pkg"]
+
+
+@pytest.fixture
+def privileged(monkeypatch):
+    """Script the results of successive privileged runs and record what was executed."""
+    state = {"results": [], "calls": [], "forgot": 0, "saved": "secret123", "tty": False}
+
+    def fake_run(cmd, args, input_bytes=None):
+        state["calls"].append((cmd, input_bytes))
+        return state["results"].pop(0)
+
+    def forget():
+        state["forgot"] += 1
+        return True
+
+    monkeypatch.setattr(cli, "_run_capturing", fake_run)
+    monkeypatch.setattr("app.core.sudo_secret.load", lambda: state["saved"])
+    monkeypatch.setattr("app.core.sudo_secret.forget", forget)
+    monkeypatch.setattr(cli.sys, "stdin", type("In", (), {"isatty": lambda self: state["tty"]})())
+    return state
+
+
+def run_privileged(cmd=PACMAN):
+    return cli._run_command(list(cmd), argparse.Namespace(json=False))
+
+
+@pytest.mark.parametrize("result", [
+    (0, ""),
+    CANCELLED,
+    (1, "error: target not found: pkg\n"),
+    (1, "error: server said: not authorized\n"),  # the command's own failure, not pkexec's
+    (126, "Error executing command as another user: Request dismissed\n"),
+])
+def test_pkexec_result_is_final_unless_there_is_no_agent(privileged, result):
+    privileged["results"] = [result]
+    assert run_privileged() == result[0]
+    assert privileged["calls"] == [(PACMAN, None)]
+
+
+def test_sudo_that_needs_no_password_never_receives_it(privileged):
+    privileged["results"] = [NO_AGENT, (0, "")]
+    assert run_privileged() == 0
+    assert privileged["calls"][1] == (["sudo", "-n", *PACMAN[1:]], None)
+    assert len(privileged["calls"]) == 2
+
+
+def test_saved_password_goes_to_sudo_dash_s_even_for_pacman_dash_s(privileged):
+    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (0, "")]
+    assert run_privileged() == 0
+    assert privileged["calls"][2] == (["sudo", "-S", "-p", "", *PACMAN[1:]], b"secret123\n")
+
+
+def test_command_failure_under_sudo_is_not_retried_with_the_password(privileged):
+    privileged["results"] = [NO_AGENT, (1, "error: target not found: pkg\n")]
+    assert run_privileged() == 1
+    assert [c[1] for c in privileged["calls"]] == [None, None]
+
+
+def test_rejected_saved_password_is_forgotten(privileged):
+    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (1, "sudo: 1 incorrect password attempt\n")]
+    assert run_privileged() == 1
+    assert privileged["forgot"] == 1
+    assert len(privileged["calls"]) == 3
+
+
+@pytest.mark.parametrize("tty,calls", [(False, 2), (True, 3)])
+def test_without_saved_password_sudo_prompts_only_on_a_terminal(privileged, tty, calls):
+    privileged.update(saved=None, tty=tty)
+    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (0, "")]
+    assert run_privileged() == (0 if tty else 1)
+    assert len(privileged["calls"]) == calls
+    if tty:
+        assert privileged["calls"][2] == (["sudo", *PACMAN[1:]], None)
+
+
+def test_run_capturing_pipes_input_and_keeps_stderr(capsys):
+    script = "import sys; sys.stderr.write('got ' + sys.stdin.readline()); sys.exit(3)"
+    code, stderr = cli._run_capturing(
+        [sys.executable, "-c", script], argparse.Namespace(json=False), input_bytes=b"line\n"
+    )
+    assert (code, stderr) == (3, "got line\n")
+    assert "got line" in capsys.readouterr().err
 
 
 def test_history_marks_a_run_unverified_when_the_recheck_fails(managers, capsys, monkeypatch):

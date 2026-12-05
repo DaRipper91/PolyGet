@@ -26,9 +26,9 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_store, "_settings_instance", store)
     monkeypatch.setattr(history_store, "_HISTORY_PATH", tmp_path / "history.jsonl")
     monkeypatch.setattr(history_store.record_removal, "__defaults__",
-                        (tmp_path / "history.jsonl", None))
+                        (tmp_path / "history.jsonl", None, True))
     monkeypatch.setattr(history_store.load_history, "__defaults__", (tmp_path / "history.jsonl", 200))
-    monkeypatch.setattr(history_store.record_upgrade, "__defaults__", (tmp_path / "history.jsonl", None))
+    monkeypatch.setattr(history_store.record_upgrade, "__defaults__", (tmp_path / "history.jsonl", None, True))
     return store
 
 
@@ -152,3 +152,16 @@ def test_settings_can_add_and_remove_hooks(window, settings):
     cmd.setText("pkexec snapper create -d 'before polyget'")
     next(b for b in window.findChildren(QPushButton) if b.text() == "Add hook").click()
     assert hooks.load_hooks()[0]["command"] == ["pkexec", "snapper", "create", "-d", "before polyget"]
+
+
+def test_removal_that_cannot_be_rechecked_is_logged_as_unverified(window, settings, workers):
+    drv = _mgr("NPM", [])
+    with patch.object(QThread, "start"):
+        window._verify_removal(drv, "typescript", True, [])
+    verify = window.active_workers[-1]
+    with patch("app.ui.main_window.QMessageBox.warning"), \
+            patch("app.ui.main_window.QMessageBox.information"), \
+            patch.object(MainWindow, "scan_all"):
+        verify.result_signal.emit([], "npm query broke")
+    [entry] = history_store.load_history()
+    assert entry["verified"] is False

@@ -1,34 +1,30 @@
 # Agent Report
 
 ## Summary
-Merged `origin/master` (`ea20a3e`) cleanly into branch `CachyOS/BETA-FEATURES`.
-Resolved merge conflicts across 4 files:
-- `BRANCHING.md`: Preserved local CachyOS additions documenting branch protection and server-side rules.
-- `app/core/drivers/dnf.py`: Integrated `origin/master` Janitor and clean architecture definitions alongside local vendor logging enhancements.
-- `tests/test_dnf_driver.py`: Preserved both refresh upgrade command assertions and vendor-blocking failure tests.
-- `tests/test_history_store.py`: Integrated `record_removal` action tests with local JSONL concurrency lock assertions.
+CachyOS desktop, 2026-12-05. Nothing was pushed.
 
-Gained upstream safety features:
-- Non-cascading `-Rn` orphan uninstallation in `PacmanManager` (`app/core/drivers/pacman.py`).
-- Unticked destructive cleanup targets by default (`app/ui/cleanup_page.py`).
-- Pre-execution confirmation modal with explicit verification checkbox (`app/ui/main_window.py`).
-- Safe cache pruning (`uv cache prune` instead of `clean`) and `checkupdates` sandbox querying.
+- `app/core/atomic_io.py`: writes and corrupt-file quarantine now resolve symlinks first, so a linked store stays a link.
+- `app/ui/main_window.py`: a GUI removal whose re-check fails is now logged with `verified=False`.
+- `tests/test_atomic_io.py` (new), `tests/test_gui_hooks_history.py`: three tests, each seen failing before its fix.
+- Dropped the unpushed commit `79ea044` with a mixed reset. Its two files are still in the working tree, uncommitted.
+- Merged `origin/master` (`cae9f3a`) with no conflicts and installed the updated `requirements.txt` into `.venv`.
 
 ## Feature / Task Status
-- ✅ Merge `origin/master` into `CachyOS/BETA-FEATURES` — fully merged and tested.
-- ✅ Safe non-cascading `-Rn` cleanup — verified in pacman driver.
-- ✅ Destructive orphan defaults and modal safeguards — verified in cleanup page and main window.
-- ✅ Target driver & store test suites — 35 tests passed cleanly.
+- ✅ Symlink-safe store writes — tested
+- ✅ Unverified GUI removal logging — tested
+- ✅ Merge `origin/master` — tested
+- ❌ Push, PR to `master`, peer check — not started, needs the owner's approval
 
 ## What the Next Agent Should Do First
-1. Run full test suite with `PYTHONPATH=. QT_QPA_PLATFORM=offscreen uv run pytest` if desiring a full sweep.
-2. If ready to share `CachyOS/BETA-FEATURES`, push branch to GitHub with `git push origin CachyOS/BETA-FEATURES`.
-3. Proceed with the cross-repo synchronization and brainstorming roadmap.
+1. Ask the owner before pushing `CachyOS/BETA-FEATURES`.
+2. Before promoting, run `scripts/repo-check.sh --promoting --peer asahi`; the suite must also pass on Asahi.
+3. Leave `.claude/skills/polyget/SKILL.md` alone unless asked: `~/.claude/skills/polyget` is a symlink to it.
+4. `PROJECT_REPORT.md` is untracked and left for the owner to keep or delete.
 
 ## Blocking Issues
-None.
+None. Not checked: other open tasks in `docs/plans/2026-10-18-polyget-fixes.md`, and the `master` commits were not line-reviewed.
 
 ## Build / Test Status
-- Build: ✅ passing
-- Lint:  ✅ passing
-- Tests: ✅ 35 passed in targeted modules (`tests/test_dnf_driver.py`, `tests/test_history_store.py`, `tests/test_pacman_driver.py`, `tests/test_cleanup_page.py`)
+- Build: not run (no build step was exercised)
+- Lint: `ruff check` passed on `app/core/atomic_io.py` and `tests/test_atomic_io.py` only; no repo linter is configured
+- Tests: ✅ 708 passed (`tests/`), 20 passed (`deck/tests`)

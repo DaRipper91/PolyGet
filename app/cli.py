@@ -250,12 +250,15 @@ def _plan_or_execute(
         code = _run_command(step["command"], args)
         step["returncode"] = code
         step["success"] = code == 0
+        # A failed exit is a definite failure; a clean exit is only confirmed once the re-check ran.
+        step["verified"] = code != 0
         mgr = (verify or {}).get(step["manager"])
         leftover_key = "not_removed" if action == "remove" else "not_upgraded"
         if code == 0 and mgr is not None and step.get("packages"):
             check = mgr.still_installed if action == "remove" else mgr.still_outdated
             try:
                 step[leftover_key] = asyncio.run(check(step["packages"]))
+                step["verified"] = True
             except Exception as e:
                 _log(f"! {step['manager']}: could not verify the {action}: {describe_error(e)}")
             step["success"] = not step.get(leftover_key)
@@ -268,13 +271,13 @@ def _plan_or_execute(
             from app.core.history_store import record_removal
             record_removal(
                 step["manager"], step.get("packages", []), code == 0,
-                not_removed=step.get("not_removed"),
+                not_removed=step.get("not_removed"), verified=step["verified"],
             )
         elif record:
             from app.core.history_store import record_upgrade
             record_upgrade(
                 step["manager"], step.get("packages", []), code == 0,
-                not_upgraded=step.get("not_upgraded"),
+                not_upgraded=step.get("not_upgraded"), verified=step["verified"],
             )
 
     human = "\n".join(

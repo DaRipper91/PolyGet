@@ -64,7 +64,8 @@ def managers(monkeypatch, tmp_path):
     orig_record = history_store.record_upgrade
     monkeypatch.setattr(
         history_store, "record_upgrade",
-        lambda m, p, s, path=history_path, not_upgraded=None: orig_record(m, p, s, path, not_upgraded),
+        lambda m, p, s, path=history_path, not_upgraded=None, verified=True: orig_record(
+            m, p, s, path, not_upgraded, verified),
     )
     monkeypatch.setattr(
         settings_store, "_settings_instance", settings_store.SettingsStore(tmp_path / "settings.json")
@@ -299,3 +300,32 @@ def test_run_capturing_pipes_input_and_keeps_stderr(capsys):
     )
     assert (code, stderr) == (3, "got line\n")
     assert "got line" in capsys.readouterr().err
+
+
+def test_history_marks_a_run_unverified_when_the_recheck_fails(managers, capsys, monkeypatch):
+    """Exit 0 plus a failed re-check must not be logged as a confirmed success."""
+    class Done:
+        returncode = 0
+
+    async def broken_recheck(packages):
+        raise RuntimeError("registry unreachable")
+
+    monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **k: Done())
+    monkeypatch.setattr(managers["fake"], "still_outdated", broken_recheck)
+    run_json(capsys, "upgrade", "-m", "fake", "alpha", "--yes")
+    entry = json.loads(managers["history"].read_text().splitlines()[0])
+    assert entry["success"] is True and entry["verified"] is False
+
+
+def test_history_marks_a_confirmed_run_verified(managers, capsys, monkeypatch):
+    class Done:
+        returncode = 0
+
+    async def nothing_left(packages):
+        return []
+
+    monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **k: Done())
+    monkeypatch.setattr(managers["fake"], "still_outdated", nothing_left)
+    run_json(capsys, "upgrade", "-m", "fake", "alpha", "--yes")
+    entry = json.loads(managers["history"].read_text().splitlines()[0])
+    assert entry["success"] is True and entry["verified"] is True

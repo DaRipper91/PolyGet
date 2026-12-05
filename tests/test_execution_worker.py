@@ -40,7 +40,7 @@ def test_looks_like_pkexec_no_agent_failure_detects_known_markers(qapp):
     ) is True
     assert ExecutionWorker._looks_like_pkexec_no_agent_failure(
         "Not Authorized to perform this action"
-    ) is True
+    ) is False
     assert ExecutionWorker._looks_like_pkexec_no_agent_failure(
         "cannot determine the session"
     ) is True
@@ -151,3 +151,30 @@ def test_sudo_command_no_pkexec_unchanged(qapp):
         worker.run()
 
     assert results == [True]
+
+
+def test_cancelled_polkit_dialog_never_falls_back_to_sudo(qapp):
+    """A refusal must stay a refusal, even when a sudo password is saved."""
+    results, calls = [], []
+    worker = ExecutionWorker(["pkexec", "pacman", "-Syu", "--noconfirm"])
+    worker.finished_signal.connect(lambda ok: results.append(ok))
+    cancelled = _proc(
+        127, stderr=b"Error executing command as another user: Not authorized\n\n"
+                    b"This incident has been reported.")
+    cancelled.stderr.readline.side_effect = [
+        b"Error executing command as another user: Not authorized\n",
+        b"\n",
+        b"This incident has been reported.\n",
+        b"",
+    ]
+
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        return cancelled
+
+    with patch("asyncio.create_subprocess_exec", side_effect=fake_exec), \
+         patch("app.ui.main_window.load_sudo_password", return_value="secret"):
+        worker.run()
+
+    assert results == [False]
+    assert [c[0] for c in calls] == ["pkexec"]

@@ -216,7 +216,10 @@ def test_pacman_upgrade_plan_is_a_full_upgrade_not_a_partial_sync(managers, caps
     assert "linux" not in command
 
 
-NO_AGENT = (127, "Error: No authentication agent found.\n")
+NO_AGENT = (127, "Error creating textual authentication agent: Error opening current controlling "
+                 "terminal for the process (`/dev/tty'): No such device or address\n")
+CANCELLED = (127, "Error executing command as another user: Not authorized\n\n"
+                  "This incident has been reported.\n")
 NEEDS_PASSWORD = (1, "sudo: a password is required\n")
 PACMAN = ["pkexec", "pacman", "-S", "--noconfirm", "pkg"]
 
@@ -247,6 +250,7 @@ def run_privileged(cmd=PACMAN):
 
 @pytest.mark.parametrize("result", [
     (0, ""),
+    CANCELLED,
     (1, "error: target not found: pkg\n"),
     (1, "error: server said: not authorized\n"),  # the command's own failure, not pkexec's
     (126, "Error executing command as another user: Request dismissed\n"),

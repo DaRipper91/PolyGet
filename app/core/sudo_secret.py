@@ -58,10 +58,11 @@ def forget() -> bool:
         return False
 
 
+# "Not authorized" is deliberately absent: pkexec prints it when the user cancels the polkit
+# dialog (seen with polkit-kde, exit 127), and retrying with sudo would override that refusal.
 _PKEXEC_NO_AGENT_MARKERS = (
     "authentication agent",
     "no session for cookie",
-    "not authorized",
     "cannot determine the session",
 )
 

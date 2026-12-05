@@ -1,6 +1,7 @@
 import argparse
 import json
 import sys
+import threading
 
 import pytest
 
@@ -272,7 +273,8 @@ def commands(state):
     return [cmd for cmd, _ in state["calls"]]
 
 
-def test_cached_or_nopasswd_sudo_never_receives_the_password(privileged):
+def test_cached_or_nopasswd_sudo_never_reads_the_keyring(privileged, monkeypatch):
+    monkeypatch.setattr("app.core.sudo_secret.load", lambda: pytest.fail("keyring was read"))
     privileged["results"] = [NO_AGENT, (0, ""), (0, "")]
     assert run_privileged() == 0
     assert commands(privileged) == [PACMAN, PREFLIGHT, UNATTENDED]
@@ -317,9 +319,23 @@ def test_validation_failing_for_another_reason_keeps_the_password(privileged):
 @pytest.mark.parametrize("tty,final", [(False, UNATTENDED), (True, INTERACTIVE)])
 def test_without_saved_password_the_command_runs_once(privileged, tty, final):
     privileged.update(saved=None, tty=tty)
-    privileged["results"] = [NO_AGENT, (0, "")]
+    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (0, "")]
     assert run_privileged() == 0
-    assert commands(privileged) == [PACMAN, final]
+    assert commands(privileged) == [PACMAN, PREFLIGHT, final]
+
+
+def test_unanswered_keyring_prompt_does_not_hang_the_run(privileged, monkeypatch, capsys):
+    release = threading.Event()
+    monkeypatch.setattr(cli, "_KEYRING_TIMEOUT", 0.05)
+    monkeypatch.setattr("app.core.sudo_secret.load", lambda: release.wait(10) and "secret123")
+    privileged["results"] = [NO_AGENT, NEEDS_PASSWORD, (1, "sudo: a password is required\n")]
+    try:
+        assert run_privileged() == 1
+    finally:
+        release.set()
+    assert commands(privileged) == [PACMAN, PREFLIGHT, UNATTENDED]
+    assert all(data is None for _, data in privileged["calls"])
+    assert "keyring did not answer" in capsys.readouterr().err
 
 
 def test_run_capturing_pipes_input_and_keeps_stderr(capsys):

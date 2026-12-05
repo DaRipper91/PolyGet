@@ -15,6 +15,7 @@ import json
 import shlex
 import subprocess
 import sys
+import threading
 from typing import Any
 
 from app.core.manager import DriverError, PackageManager, describe_error, discover_managers, get_all_managers
@@ -25,6 +26,8 @@ from app._version import __version__ as VERSION
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
+
+_KEYRING_TIMEOUT = 30  # seconds to wait for a locked keyring to be unlocked
 
 COMMANDS = (
     "managers", "outdated", "installed", "search", "audit", "repos", "repo-deck",
@@ -148,6 +151,21 @@ def _sudo_refused(stderr: str) -> bool:
     return looks_like_sudo_auth_failure("\n".join(own))
 
 
+def _load_saved_password() -> str | None:
+    """Read the saved sudo password without waiting forever: a locked keyring asks to be unlocked
+    on the desktop, which nobody may be there to answer."""
+    from app.core import sudo_secret
+
+    found: list[str | None] = []
+    # Daemon, so a read that never returns cannot keep the process alive.
+    reader = threading.Thread(target=lambda: found.append(sudo_secret.load()), daemon=True)
+    reader.start()
+    reader.join(_KEYRING_TIMEOUT)
+    if reader.is_alive():
+        _log("warning: the keyring did not answer (is it locked?); continuing without the saved password.")
+    return found[0] if found else None
+
+
 def _run_pkexec(cmd: list[str], args: argparse.Namespace) -> int:
     """Run a pkexec command, falling back to sudo when polkit has no agent to ask.
 
@@ -164,8 +182,10 @@ def _run_pkexec(cmd: list[str], args: argparse.Namespace) -> int:
         return code
 
     _log("warning: no polkit authentication agent is available; falling back to sudo.")
-    password = sudo_secret.load()
-    if password is not None and _run_capturing(["sudo", "-n", "-v"], args)[0] != 0:
+    # The keyring is only read when sudo says it needs authentication: reading it can prompt.
+    needs_auth = _run_capturing(["sudo", "-n", "-v"], args)[0] != 0
+    password = _load_saved_password() if needs_auth else None
+    if password is not None:
         code, stderr = _run_capturing(
             ["sudo", "-S", "-p", "", "-v"], args, input_bytes=password.encode() + b"\n"
         )

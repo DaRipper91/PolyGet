@@ -20,15 +20,15 @@ from app.core.manager import DriverError, PackageManager, describe_error, discov
 from app.core.version_scan import cmd_newest
 from app.core.debug_log import debug_log, subscribe, unsubscribe, _enable_file_logging
 
-VERSION = "1.0.0"
+from app._version import __version__ as VERSION
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 
 COMMANDS = (
-    "managers", "outdated", "installed", "search", "audit", "repos",
+    "managers", "outdated", "installed", "search", "audit", "repos", "repo-deck",
     "upgrade", "install", "remove", "review", "clean", "hooks", "sync", "history", "ignore", "projects", "catalog", "newest", "needs-restart", "system",
-    "self-version", "debug",
+    "self-version", "debug", "mcp",
 )
 
 
@@ -370,7 +370,22 @@ def cmd_audit(args: argparse.Namespace) -> int:
     return EXIT_FAILED if errors else EXIT_OK
 
 
+def cmd_repo_deck(args: argparse.Namespace) -> int:
+    from app.ui.tui import find_repo_deck_cmd
+    cmd = find_repo_deck_cmd()
+    if not cmd:
+        _log("Error: repo-config-deck not found.")
+        return EXIT_FAILED
+    try:
+        res = subprocess.run(cmd)
+        return res.returncode
+    except KeyboardInterrupt:
+        return EXIT_OK
+
+
 def cmd_repos(args: argparse.Namespace) -> int:
+    if getattr(args, "deck", False):
+        return cmd_repo_deck(args)
     managers = [m for m in _select_managers(args.manager) if m.supports_repos]
     results = asyncio.run(_gather_per_manager(managers, "list_repos"))
     # Managers with no repo concept are expected, not failures — distinguish like cmd_audit.
@@ -787,6 +802,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = add("repos", cmd_repos, "list configured repositories/remotes")
     manager_filter(p)
+    p.add_argument("--deck", action="store_true", help="launch the interactive Repository Control Deck")
+
+    add("repo-deck", cmd_repo_deck, "launch the interactive Software Sources and Repository Control Deck")
 
     p = add("upgrade", cmd_upgrade, "upgrade outdated packages (skips ignored ones)")
     manager_filter(p)
@@ -853,6 +871,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tail", type=int, default=0, help="print last N log entries")
     p.add_argument("--state", action="store_true", help="print the state dump (current manager/update/error snapshot)")
     p.add_argument("--clear", action="store_true", help="truncate the debug log")
+
+    add("mcp", cmd_mcp, "run the Model Context Protocol (MCP) stdio server")
     return parser
 
 
@@ -908,6 +928,14 @@ def cmd_debug(args: argparse.Namespace) -> int:
         print("Enable file logging:")
         print("  polyget --debug-file <command>     # one-shot")
         print("  POLYGET_DEBUG_FILE=1 polyget <cmd> # env var")
+    return EXIT_OK
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    """Run the PolyGet Model Context Protocol (MCP) server in stdio mode."""
+    from app.mcp_server import run_server
+
+    run_server()
     return EXIT_OK
 
 
